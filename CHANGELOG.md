@@ -60,6 +60,45 @@
 - **explorer 重启后重建图标**：显式监听 `TaskbarCreated` 广播，收到就把图标摘掉再挂回去，
   不依赖 `NotifyIcon` 的内部行为。
 
+### 修复（正常关机会被误报成「非正常退出」）
+
+上一版刚加的 `[RECOVER]` 判定只问「日志末尾先遇到 BOOT 还是 EXIT」，而正常关机时三条退出钩子
+一条都不触发：
+
+| 钩子 | 关机时 |
+|---|---|
+| `Application.ApplicationExit` | 不触发，它只在代码调 `Application.Exit()` 时走 |
+| `AppDomain.ProcessExit` | 不可靠，系统给几秒，超时直接 `TerminateProcess`，不走托管退出流程 |
+| `Main` 的 `finally` | 不触发，要 `Application.Run()` 正常返回，关机时循环是被掐断的 |
+
+结果就是每关一次机、下次开机必报一次假异常。误报比不报更糟 —— 真出事时没人信。
+
+改三处：
+
+- 挂 `SystemEvents.SessionEnding`（关机/注销时同步写一行 `[EXIT]`）和隐藏窗体的
+  `FormClosing`（记 `CloseReason`）。关机时系统只给几秒，所以是同步写完，不扔线程池。
+- `[BOOT]` 加 `sysboot=` 字段，用 `Environment.TickCount` 反推系统启动时刻（不查 WMI，零开销）。
+- 判定改成三态：
+
+| 情况 | 判定 | 留痕 | 气泡 |
+|---|---|---|---|
+| 末尾先遇到 `[EXIT]` | 正常 | — | 否 |
+| 先遇到 `[BOOT]`，`sysboot` 相同 | 同一次开机内消失 = 真异常 | `[RECOVER]` | **是** |
+| 先遇到 `[BOOT]`，`sysboot` 不同 | 中间整机重启过（关机/注销/断电） | `[RESTART]` | 否 |
+
+**实测三条路径**（改日志里 `sysboot` 的值模拟，不用真关机）：
+
+```
+19:26:55  [BOOT]  ... sysboot=2026-11-28 12:32
+19:26:55  [RESTART]  上次是整机重启，进程未及收尾，上次启动于：… sysboot=2020-01-01 00:00   ← 改了 sysboot
+19:27:16  [RECOVER]  同一次开机内进程消失（没有退出记录）…                                  ← 同一 sysboot
+19:27:44  [EXIT]  系统关机或注销（SessionEnding：WindowsShutDown）
+19:27:44  [BOOT]  …                                                                          ← 有 EXIT，静默
+```
+
+边界：连续开机超过 49.7 天时 `TickCount` 会回绕，`sysboot` 算错 → 可能误判成「整机重启」，
+结果是**少报**（静默）而不会误报异常，方向是安全的。
+
 ### 调查发现（不归本程序管，但值得知道）
 
 本机 explorer.exe 近 7 天每天崩 2–18 次，今天崩了 8 次（12:35 / 12:36 / 14:07 / 14:17 /
@@ -79,7 +118,7 @@
 ### 备注
 
 - `test.ps1` 新增 3 项断言（配额随图库放大 / 批量检查不逐张找源图 / 缩略图走固定并发队列），
-  总数 234 → 237；本轮又加 3 项（退出留痕 / 看门狗 / 图标重建），现为 240。
+  总数 234 → 237；本轮又加 3 项（退出留痕 / 看门狗 / 图标重建），现为 243（再补 3 项：关机不误报 / BOOT 带 sysboot / 三态判定）。
 - **`test.ps1` 必须用 PowerShell 7 跑**。Windows PowerShell 5.1 的 `ConvertFrom-Json` 解析
   `archive\old-index.json`（单行 2424 条的数组）只返回 1 条，会误报 8 项失败。
 

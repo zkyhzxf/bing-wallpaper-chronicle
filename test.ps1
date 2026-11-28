@@ -1682,10 +1682,36 @@ Check '缩略图批量检查不再逐张找源图' {
 
 Check '托盘退出有留痕' {
     $t = Get-Content (Join-Path $Root 'src\Program.cs') -Raw
-    foreach ($need in @('LifeLog("BOOT"', 'LastExitWasClean', 'Heartbeat()', 'ApplicationExit', 'ProcessExit')) {
+    foreach ($need in @('LifeLog("BOOT"', 'LastExitKind', 'Heartbeat()', 'ApplicationExit', 'ProcessExit')) {
         if ($t -notmatch [regex]::Escape($need)) { return ('缺少留痕点：' + $need) }
     }
     if ($t -notmatch '\[ALIVE\]' -and $t -notmatch '"ALIVE"') { return '没有心跳日志' }
+    return $true
+}
+
+Check '关机不误报为异常退出' {
+    $t = Get-Content (Join-Path $Root 'src\Program.cs') -Raw
+    if ($t -notmatch 'SystemEvents\.SessionEnding') { return '没挂 SessionEnding，正常关机会被当成异常' }
+    if ($t -notmatch 'CloseReason') { return '隐藏窗体的 FormClosing 没记关闭原因' }
+    if ($t -notmatch 'LastExit\.Restarted') { return '没有「整机重启」这一档判定' }
+    if ($t -notmatch '\[RESTART\]|"RESTART"') { return '整机重启没有单独留痕' }
+    return $true
+}
+
+Check 'BOOT 带系统启动时刻' {
+    $t = Get-Content (Join-Path $Root 'src\Program.cs') -Raw
+    if ($t -notmatch 'sysboot=') { return 'BOOT 行没有 sysboot 字段，分不清是同一次开机' }
+    if ($t -notmatch 'private static DateTime SystemBootAt\(\)') { return '找不到 SystemBootAt' }
+    if ($t -notmatch 'Environment\.TickCount') { return 'SystemBootAt 没按 TickCount 反推' }
+    return $true
+}
+
+Check '异常判定区分整机重启' {
+    $t = Get-Content (Join-Path $Root 'src\Program.cs') -Raw
+    if ($t -notmatch 'private enum LastExit') { return '没有三态枚举' }
+    if ($t -notmatch 'LastExitKind\(out') { return '没调用 LastExitKind' }
+    if ($t -notmatch 'LastExit\.Vanished') { return '没有「同一次开机内消失」这一档' }
+    if ($t -notmatch 'recovered') { return '气泡没按 recovered 判定，会误弹' }
     return $true
 }
 

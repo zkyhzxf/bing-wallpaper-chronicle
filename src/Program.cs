@@ -1436,17 +1436,57 @@ namespace BingWallpaperLite
             catch { return ""; }
         }
 
+        /// <summary>系统本次开机的时刻。TickCount 是「开机后经过的毫秒」，反推即可，精度够用。</summary>
+        private static DateTime SystemBootAt()
+        {
+            return DateTime.Now.AddMilliseconds(-Environment.TickCount);
+        }
+
+        /// <summary>BOOT 行里的 sysboot 字段值，形如 2026-11-28 12:32。</summary>
+        private static string SysBootStamp()
+        {
+            try { return SystemBootAt().ToString("yyyy-MM-dd HH:mm"); }
+            catch { return "?"; }
+        }
+
+        /// <summary>上一次进程是怎么结束的。</summary>
+        private enum LastExit
+        {
+            /// <summary>走过退出路径，正常。</summary>
+            Clean,
+            /// <summary>同一次开机内进程消失，没有退出记录 —— 被强杀或访问冲突。</summary>
+            Vanished,
+            /// <summary>中间整机重启过（关机 / 注销 / 断电），进程没机会收尾，不算异常。</summary>
+            Restarted
+        }
+
+        /// <summary>从行里取 sysboot=… 的值，取不到返回空串。</summary>
+        private static string SysBootOf(string line)
+        {
+            try
+            {
+                int at = line.IndexOf("sysboot=", StringComparison.Ordinal);
+                if (at < 0) { return ""; }
+                // 值固定是 16 个字符（yyyy-MM-dd HH:mm），按长度取，不依赖后面还有没有双空格
+                int start = at + 8;
+                if (line.Length >= start + 16) { return line.Substring(start, 16); }
+                return line.Substring(start).Trim();
+            }
+            catch { return ""; }
+        }
+
         /// <summary>
-        /// 上一次是不是正常退出：从日志末尾往前找，先遇到 [BOOT] 就是没走过退出路径
-        /// （被强杀、被访问冲突干掉、或机器直接断电）。
+        /// 上一次进程怎么结束的。从日志末尾往前找，先遇到 [EXIT] 算干净；先遇到 [BOOT] 再看它的
+        /// sysboot 跟当前系统启动时刻是否一致 —— 一致说明是同一个开机周期里消失的（真异常），
+        /// 不一致说明中间整机重启过（关机、注销、断电），那不该报成「异常退出」。
         /// </summary>
-        private static bool LastExitWasClean(out string lastBootLine)
+        private static LastExit LastExitKind(out string lastBootLine)
         {
             lastBootLine = "";
             try
             {
                 string txt = ReadTail(Path.Combine(Path.GetTempPath(), "BingWallpaperLite.log"), 128 * 1024);
-                if (txt.Length == 0) { return true; }
+                if (txt.Length == 0) { return LastExit.Clean; }
                 string[] lines = txt.Split('\n');
                 for (int i = lines.Length - 1; i >= 0; i--)
                 {
@@ -1456,14 +1496,17 @@ namespace BingWallpaperLite
                     if (HasLifeTag(ln, "BOOT"))
                     {
                         string brief = ln.Trim();
-                        lastBootLine = brief.Length > 70 ? brief.Substring(0, 70) + "…" : brief;
-                        return false;
+                        lastBootLine = brief.Length > 90 ? brief.Substring(0, 90) + "…" : brief;
+                        string was = SysBootOf(ln);
+                        string now = SysBootStamp();
+                        if (was.Length == 0) { return LastExit.Vanished; }   // 老日志没有这个字段
+                        return string.Equals(was, now, StringComparison.Ordinal) ? LastExit.Vanished : LastExit.Restarted;
                     }
-                    if (HasLifeTag(ln, "EXIT")) { return true; }
+                    if (HasLifeTag(ln, "EXIT")) { return LastExit.Clean; }
                 }
-                return true;
+                return LastExit.Clean;
             }
-            catch { return true; }
+            catch { return LastExit.Clean; }
         }
 
         /// <summary>行首是不是「yyyy-MM-dd HH:mm:ss  [TAG]」这种格式（正文里出现的不算）。</summary>
@@ -1684,16 +1727,20 @@ namespace BingWallpaperLite
 
                 bootAt = DateTime.Now;
                 string prevBoot;
-                bool lastClean = LastExitWasClean(out prevBoot);
-                LifeLog("BOOT", "v" + AppVersion + "  pid=" + Process.GetCurrentProcess().Id
+                LastExit last = LastExitKind(out prevBoot);
+                LifeLog("BOOT", "v" + AppVersion + "  sysboot=" + SysBootStamp()
+                    + "  pid=" + Process.GetCurrentProcess().Id
                     + "  exe=" + Application.ExecutablePath);
-                if (!lastClean && prevBoot.Length > 0)
+                bool recovered = false;
+                if (last == LastExit.Vanished && prevBoot.Length > 0)
                 {
-                    LifeLog("RECOVER", "上次没有退出记录（被强杀 / 访问冲突 / 断电），上次启动于：" + prevBoot);
+                    recovered = true;
+                    LifeLog("RECOVER", "同一次开机内进程消失（没有退出记录），上次启动于：" + prevBoot);
                 }
-                else
+                else if (last == LastExit.Restarted && prevBoot.Length > 0)
                 {
-                    lastClean = true;
+                    // 关机、注销、断电都走这条：不值得弹气泡，但要留痕，不然「怎么没的」又断片
+                    LifeLog("RESTART", "上次是整机重启，进程未及收尾，上次启动于：" + prevBoot);
                 }
 
                 Application.EnableVisualStyles();
@@ -1725,6 +1772,25 @@ namespace BingWallpaperLite
                     // explorer 重启后自己把图标挂回来（不依赖 NotifyIcon 的内部行为）
                     try { taskbarWatcher = new TaskbarWatcher(); } catch { }
 
+                    // 关机 / 注销：系统只给几秒，必须在这个回调里同步写完。
+                    // 不挂这两个的话，正常关机下次开机会被当成「非正常退出」—— 误报比不报还糟。
+                    try
+                    {
+                        SystemEvents.SessionEnding += delegate(object s, SessionEndingEventArgs e)
+                        {
+                            LifeLog("EXIT", "系统关机或注销（SessionEnding：" + e.Reason + "），已运行 " + UptimeText());
+                        };
+                    }
+                    catch { }
+                    try
+                    {
+                        anchor.FormClosing += delegate(object s, FormClosingEventArgs e)
+                        {
+                            LifeLog("EXIT", "隐藏窗体收到关闭请求（" + e.CloseReason + "），已运行 " + UptimeText());
+                        };
+                    }
+                    catch { }
+
                     bool firstRun = !File.Exists(StatePathNow);
 
                     // 上次自动换图如果失败过，这里是唯一能报出来的时机
@@ -1732,7 +1798,7 @@ namespace BingWallpaperLite
 
                     try { RefreshAll(); } catch { }
                     try { DetectResolutionOnce(); } catch { }
-                    if (!lastClean) { try { Balloon(S.RecoverTitle, S.RecoverBody(prevBoot)); } catch { } }
+                    if (recovered) { try { Balloon(S.RecoverTitle, S.RecoverBody(prevBoot)); } catch { } }
                     // 注册延后到消息循环启动后执行，避免阻塞启动
                     try { RefreshAll(); } catch { }
 

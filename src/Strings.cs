@@ -733,11 +733,14 @@ namespace BingWallpaperLite
             return string.Format(tpl, root);
         }
         public static string RecoverTitle { get { return T("上次不是正常退出", "Last exit was not clean"); } }
-        /// <summary>启动时发现上一次没走退出路径：被强杀、访问冲突、或断电。</summary>
+        /// <summary>
+        /// 启动时发现上一次没走退出路径。只报「同一次开机内消失」这一种 ——
+        /// 关机/注销/断电导致的没收尾记在 [RESTART] 里，不打扰人。
+        /// </summary>
         public static string RecoverBody(string prevBoot)
         {
-            if (_en) { return "No exit record last time — it was killed, crashed, or the machine lost power.\n" + prevBoot; }
-            return "上次没有退出记录，可能是被强行结束、崩溃或断电。\n" + prevBoot;
+            if (_en) { return "It disappeared while this boot was still running — killed or crashed, no exit record.\n" + prevBoot; }
+            return "这一次开机期间它就没了，不是关机带走的：被强行结束或崩溃，没留下退出记录。\n" + prevBoot;
         }
         public static string TkThumbsTitle { get { return T("预览缓存建好了", "Preview cache ready"); } }
         /// <summary>接管后一次性建齐缩略图的完成提示。失败数是「解不开的图」，不是「没建的图」。</summary>
