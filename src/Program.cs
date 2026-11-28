@@ -1404,7 +1404,7 @@ namespace BingWallpaperLite
             try
             {
                 File.AppendAllText(p, line, new UTF8Encoding(false));
-                RotateIfBig(p);
+                TrimIfBig(p);
             }
             catch
             {
@@ -1417,16 +1417,21 @@ namespace BingWallpaperLite
             }
         }
 
-        /// <summary>超过 1 MB 就轮转成 .log.1（只留一份），别让留痕无限涨。</summary>
-        private static void RotateIfBig(string path)
+        /// <summary>
+        /// 日志封顶，策略和脚本 bing-wallpaper.ps1 里的 Write-Log 完全一致：
+        /// 超过 512 KB 就只留最后 131072 个字符。
+        /// 两个写手共用同一个文件，阈值必须一样 —— 原来我按 1 MB 轮转，
+        /// 但脚本 512 KB 就裁到 128 KB，我的那段代码永远轮不到，等于死代码。
+        /// </summary>
+        private static void TrimIfBig(string path)
         {
             try
             {
                 FileInfo fi = new FileInfo(path);
-                if (!fi.Exists || fi.Length <= 1024 * 1024) { return; }
-                string old = path + ".1";
-                try { if (File.Exists(old)) { File.Delete(old); } } catch { }
-                File.Move(path, old);
+                if (!fi.Exists || fi.Length <= 512 * 1024) { return; }
+                string txt = File.ReadAllText(path, Encoding.UTF8);
+                string tail = txt.Length > 131072 ? txt.Substring(txt.Length - 131072) : txt;
+                File.WriteAllText(path, tail, new UTF8Encoding(false));
             }
             catch { }
         }
