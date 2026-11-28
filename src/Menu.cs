@@ -556,6 +556,7 @@ namespace BingWallpaperLite
             m.Items.Add(new ToolStripSeparator());
             ToolStripMenuItem exitItem = MakeItem(S.ExitItem, delegate
             {
+                Program.LifeLog("EXIT", "用户点了菜单里的「退出」");
                 if (tray != null) { tray.Visible = false; }
                 Application.Exit();
             });

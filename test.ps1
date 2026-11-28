@@ -1136,7 +1136,8 @@ Check '全局异常兜底：UI 线程异常不退出，只记日志' {
     if ($p -notmatch 'SetUnhandledExceptionMode\(UnhandledExceptionMode\.CatchException\)') { return '没设 CatchException 模式，ThreadException 不会触发' }
     if ($p -notmatch 'Application\.ThreadException') { return '没挂 ThreadException' }
     if ($p -notmatch 'AppDomain\.CurrentDomain\.UnhandledException') { return '没挂 AppDomain 兜底' }
-    if ($p -notmatch '\[CRASH\]') { return '崩溃没写进日志' }
+    # 崩溃入口从 WriteCrashLog 直接写文件换成了 LifeLog("CRASH", …)（带备用文件重试）
+    if ($p -notmatch '\[CRASH\]' -and $p -notmatch 'LifeLog\("CRASH"') { return '崩溃没写进日志' }
     if ($p -notmatch 'InstallCrashGuards\(\);') { return 'Main 里没调用' }
     return $true
 }
@@ -1676,6 +1677,33 @@ Check '缩略图批量检查不再逐张找源图' {
     if (-not $m.Success) { return '找不到 TrimThumbs' }
     if ($m.Value -notmatch 'SourceDateSet\(\)') { return 'TrimThumbs 还在逐张 SourceExists（6342 张要 780 ms）' }
     if ($m.Value -match 'SourceExists\(d8\)') { return 'TrimThumbs 里还留着逐张 SourceExists' }
+    return $true
+}
+
+Check '托盘退出有留痕' {
+    $t = Get-Content (Join-Path $Root 'src\Program.cs') -Raw
+    foreach ($need in @('LifeLog("BOOT"', 'LastExitWasClean', 'Heartbeat()', 'ApplicationExit', 'ProcessExit')) {
+        if ($t -notmatch [regex]::Escape($need)) { return ('缺少留痕点：' + $need) }
+    }
+    if ($t -notmatch '\[ALIVE\]' -and $t -notmatch '"ALIVE"') { return '没有心跳日志' }
+    return $true
+}
+
+Check '有看门狗能拉起托盘' {
+    $t = Get-Content (Join-Path $Root 'src\Program.cs') -Raw
+    if ($t -notmatch '"--alive"') { return '没有 --alive 分支' }
+    $m = [regex]::Match($t, '(?s)private static int RunAliveCheck\(\).*?\n        \}')
+    if (-not $m.Success) { return '找不到 RunAliveCheck' }
+    if ($m.Value -notmatch 'Mutex\.TryOpenExisting') { return '看门狗没按互斥体判定' }
+    if ($m.Value -notmatch 'Process\.Start') { return '看门狗不会拉起托盘' }
+    return $true
+}
+
+Check 'explorer 重启后重建托盘图标' {
+    $t = Get-Content (Join-Path $Root 'src\Program.cs') -Raw
+    if ($t -notmatch 'RegisterWindowMessage\("TaskbarCreated"\)') { return '没有监听 TaskbarCreated' }
+    if ($t -notmatch 'class TaskbarWatcher') { return '找不到 TaskbarWatcher' }
+    if ($t -notmatch 'taskbarWatcher = new TaskbarWatcher\(\)') { return '监听器没被创建' }
     return $true
 }
 

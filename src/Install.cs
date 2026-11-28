@@ -312,6 +312,7 @@ namespace BingWallpaperLite
                     S.DlKeepFiles + "\r\n" + root,
                     AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
 
+                Program.LifeLog("EXIT", "安装流程要求退出");
                 if (tray != null) { tray.Visible = false; }
                 Application.Exit();
             }

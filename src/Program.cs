@@ -550,6 +550,40 @@ namespace BingWallpaperLite
             return ThumbMaker.Failed;
         }
 
+        /// <summary>
+        /// 看门狗：托盘在 → 0；不在 → 拉起来 → 2；拉起失败 → 3。
+        /// 判定只靠互斥体，不按进程名找 —— 名字可能在「刚退出、句柄还没释放」时误判成还活着。
+        /// </summary>
+        private static int RunAliveCheck()
+        {
+            bool absent = false;
+            try
+            {
+                Mutex probe;
+                if (Mutex.TryOpenExisting("BingWallpaperLite_SingleInstance", out probe))
+                {
+                    try { probe.Dispose(); } catch { }
+                    return 0;
+                }
+                absent = true;
+            }
+            catch { absent = true; }
+
+            if (!absent) { return 0; }
+
+            LifeLog("WATCHDOG", "托盘不在（互斥体无人持有），拉起");
+            try
+            {
+                Process.Start(Application.ExecutablePath);
+                return 2;
+            }
+            catch (Exception ex)
+            {
+                LifeLog("WATCHDOG", "拉起失败：" + ex.GetType().Name + "：" + ex.Message);
+                return 3;
+            }
+        }
+
         /// <summary>缩略图预生成的留痕：只在 -BuildThumbs 与接管预热时各写一行。</summary>
         internal static void ThumbLog(string msg)
         {
@@ -1345,11 +1379,167 @@ namespace BingWallpaperLite
                     }
                 }
                 detail = detail.Replace("\r", " ").Replace("\n", " ");
-                string p = Path.Combine(Path.GetTempPath(), "BingWallpaperLite.log");
-                string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  [CRASH]  " + where + "：" + detail + "\r\n";
-                File.AppendAllText(p, line, new UTF8Encoding(false));
+                LifeLog("CRASH", where + "：" + detail);
             }
             catch { }
+        }
+
+        // ---------------------------------------------------------------- 生命周期留痕
+        //
+        // 托盘「自己消失」这件事一直查不出原因，就是因为一条记录都没有：
+        // 不知道几点没的、不知道走的是哪条路。下面四类日志补上这个洞：
+        //   [BOOT]    进程起来
+        //   [ALIVE]   每 5 分钟一行心跳 —— 日志最后一条 ALIVE 就是死亡时刻的上界
+        //   [EXIT]    每条退出路径各写一句，带原因
+        //   [RECOVER] 启动时发现上一次没有 EXIT，说明是被杀或访问冲突
+
+        private static DateTime bootAt = DateTime.MinValue;
+        private static int aliveTicks = 0;
+
+        /// <summary>进程级事件日志：和脚本日志同一个文件，时间线能直接对上。</summary>
+        internal static void LifeLog(string tag, string msg)
+        {
+            string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  [" + tag + "]  " + msg + "\r\n";
+            try
+            {
+                File.AppendAllText(Path.Combine(Path.GetTempPath(), "BingWallpaperLite.log"), line, new UTF8Encoding(false));
+            }
+            catch
+            {
+                // 脚本正在写同一个文件时会锁住：退到备用文件，别把现场丢掉
+                try
+                {
+                    File.AppendAllText(Path.Combine(Path.GetTempPath(), "BingWallpaperLite.exe.log"), line, new UTF8Encoding(false));
+                }
+                catch { }
+            }
+        }
+
+        /// <summary>读文件末尾若干字节（日志可能很大，不整份读进来）。</summary>
+        private static string ReadTail(string path, int bytes)
+        {
+            try
+            {
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    long len = fs.Length;
+                    long start = len > bytes ? len - bytes : 0;
+                    fs.Seek(start, SeekOrigin.Begin);
+                    byte[] buf = new byte[len - start];
+                    int n = fs.Read(buf, 0, buf.Length);
+                    string s = Encoding.UTF8.GetString(buf, 0, n);
+                    // 起点可能切在中文字符中间，丢掉第一个残缺行
+                    int nl = s.IndexOf('\n');
+                    return (start > 0 && nl >= 0) ? s.Substring(nl + 1) : s;
+                }
+            }
+            catch { return ""; }
+        }
+
+        /// <summary>
+        /// 上一次是不是正常退出：从日志末尾往前找，先遇到 [BOOT] 就是没走过退出路径
+        /// （被强杀、被访问冲突干掉、或机器直接断电）。
+        /// </summary>
+        private static bool LastExitWasClean(out string lastBootLine)
+        {
+            lastBootLine = "";
+            try
+            {
+                string txt = ReadTail(Path.Combine(Path.GetTempPath(), "BingWallpaperLite.log"), 128 * 1024);
+                if (txt.Length == 0) { return true; }
+                string[] lines = txt.Split('\n');
+                for (int i = lines.Length - 1; i >= 0; i--)
+                {
+                    string ln = lines[i];
+                    // 必须按「时间戳 + 两位空格 + [TAG]」判断：RECOVER 行正文里就嵌着 [BOOT]，
+                    // 用 IndexOf 会一路套娃，越滚越长。
+                    if (HasLifeTag(ln, "BOOT"))
+                    {
+                        string brief = ln.Trim();
+                        lastBootLine = brief.Length > 70 ? brief.Substring(0, 70) + "…" : brief;
+                        return false;
+                    }
+                    if (HasLifeTag(ln, "EXIT")) { return true; }
+                }
+                return true;
+            }
+            catch { return true; }
+        }
+
+        /// <summary>行首是不是「yyyy-MM-dd HH:mm:ss  [TAG]」这种格式（正文里出现的不算）。</summary>
+        private static bool HasLifeTag(string line, string tag)
+        {
+            try
+            {
+                if (line == null) { return false; }
+                int need = 21 + tag.Length + 2;               // 时间戳 19 + 两空格 + [TAG]
+                if (line.Length < need) { return false; }
+                if (string.CompareOrdinal(line, 19, "  [", 0, 3) != 0) { return false; }
+                return string.CompareOrdinal(line, 21, "[" + tag + "]", 0, tag.Length + 2) == 0;
+            }
+            catch { return false; }
+        }
+
+        private static string UptimeText()
+        {
+            if (bootAt == DateTime.MinValue) { return "未知"; }
+            int min = (int)(DateTime.Now - bootAt).TotalMinutes;
+            if (min < 60) { return min + " 分钟"; }
+            return (min / 60) + " 小时 " + (min % 60) + " 分钟";
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint RegisterWindowMessage(string lpString);
+
+        /// <summary>
+        /// explorer 崩溃重启后，通知区会被整个清空。WinForms 的 NotifyIcon 理论上会自己重建，
+        /// 但这台机器上 Windhawk 装了 140 多个 mod、explorer 一天崩 8 次，实测图标经常回不来。
+        /// 这里显式兜一层：收到 TaskbarCreated 广播就把图标摘掉再挂回去。
+        /// </summary>
+        private sealed class TaskbarWatcher : NativeWindow
+        {
+            private readonly uint wmTaskbarCreated = RegisterWindowMessage("TaskbarCreated");
+
+            public TaskbarWatcher()
+            {
+                CreateParams cp = new CreateParams();
+                cp.Caption = "BingWallpaperTrayWatch";
+                try { CreateHandle(cp); } catch { }
+            }
+
+            protected override void WndProc(ref Message m)
+            {
+                try
+                {
+                    if (wmTaskbarCreated != 0 && (uint)m.Msg == wmTaskbarCreated && tray != null)
+                    {
+                        LifeLog("TRAY", "explorer 重启（TaskbarCreated），重建托盘图标");
+                        tray.Visible = false;
+                        tray.Visible = true;
+                    }
+                }
+                catch { }
+                base.WndProc(ref m);
+            }
+        }
+
+        private static TaskbarWatcher taskbarWatcher;
+
+        /// <summary>心跳一行：出问题时能看出是不是内存/句柄/线程涨上去的。</summary>
+        private static void Heartbeat()
+        {
+            try
+            {
+                Process me = Process.GetCurrentProcess();
+                LifeLog("ALIVE", "已运行 " + UptimeText()
+                    + "  线程 " + me.Threads.Count
+                    + "  句柄 " + me.HandleCount
+                    + "  私有内存 " + (me.PrivateMemorySize64 / 1048576) + " MB");
+            }
+            catch
+            {
+                LifeLog("ALIVE", "已运行 " + UptimeText());
+            }
         }
 
         [STAThread]
@@ -1373,6 +1563,14 @@ namespace BingWallpaperLite
                 int bad = BuildAllThumbs();
                 ThumbLog("exit  done=" + ThumbMaker.Done + "  failed=" + ThumbMaker.Failed + "  bad=" + bad);
                 Environment.Exit(bad >= 0 ? 0 : 1);
+            }
+
+            // 看门狗：计划任务每 30 分钟跑一次，发现托盘不在就拉起来。
+            // 托盘会「自己消失」——被强杀、被 explorer 崩溃带崩、或访问冲突，
+            // 而每天只有 00:10 那次换图，中间没有任何东西会把它找回来。
+            if (arg0 == "--alive" || arg0 == "-alive" || arg0 == "/alive")
+            {
+                Environment.Exit(RunAliveCheck());
             }
 
 
@@ -1484,6 +1682,20 @@ namespace BingWallpaperLite
             {
                 if (!created) { return; }
 
+                bootAt = DateTime.Now;
+                string prevBoot;
+                bool lastClean = LastExitWasClean(out prevBoot);
+                LifeLog("BOOT", "v" + AppVersion + "  pid=" + Process.GetCurrentProcess().Id
+                    + "  exe=" + Application.ExecutablePath);
+                if (!lastClean && prevBoot.Length > 0)
+                {
+                    LifeLog("RECOVER", "上次没有退出记录（被强杀 / 访问冲突 / 断电），上次启动于：" + prevBoot);
+                }
+                else
+                {
+                    lastClean = true;
+                }
+
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
 
@@ -1510,6 +1722,9 @@ namespace BingWallpaperLite
                     tray.MouseUp += TrayMouseUp;           // 左键右键都弹菜单
                     tray.MouseDown += delegate { };        // 占位（保留绑定避免后续空引用）
 
+                    // explorer 重启后自己把图标挂回来（不依赖 NotifyIcon 的内部行为）
+                    try { taskbarWatcher = new TaskbarWatcher(); } catch { }
+
                     bool firstRun = !File.Exists(StatePathNow);
 
                     // 上次自动换图如果失败过，这里是唯一能报出来的时机
@@ -1517,6 +1732,7 @@ namespace BingWallpaperLite
 
                     try { RefreshAll(); } catch { }
                     try { DetectResolutionOnce(); } catch { }
+                    if (!lastClean) { try { Balloon(S.RecoverTitle, S.RecoverBody(prevBoot)); } catch { } }
                     // 注册延后到消息循环启动后执行，避免阻塞启动
                     try { RefreshAll(); } catch { }
 
@@ -1556,6 +1772,10 @@ namespace BingWallpaperLite
                     {
                         try
                         {
+                            // 每 5 分钟一次心跳：日志最后一条 ALIVE 就是进程死亡时刻的上界
+                            aliveTicks++;
+                            if (aliveTicks % 300 == 0) { Heartbeat(); }
+
                             bool running = File.Exists(LockPathNow);
 
                             // 复位分两档：
@@ -1617,16 +1837,32 @@ namespace BingWallpaperLite
                     // 15 秒后静默查一次新版；每天一次，失败不重试
                     try { StartUpdateWatch(); } catch { }
 
+                    // 两条退出钩子都挂上：ApplicationExit 抓正常 Exit()，ProcessExit 抓进程真要没了
+                    Application.ApplicationExit += delegate
+                    {
+                        LifeLog("EXIT", "ApplicationExit 触发，已运行 " + UptimeText());
+                    };
+                    try
+                    {
+                        AppDomain.CurrentDomain.ProcessExit += delegate
+                        {
+                            LifeLog("EXIT", "进程退出（ProcessExit），已运行 " + UptimeText());
+                        };
+                    }
+                    catch { }
+
                     Application.Run();
                 }
                 catch (Exception ex)
                 {
+                    LifeLog("EXIT", "启动即异常退出：" + ex.GetType().Name + "：" + ex.Message);
                     MessageBox.Show(S.WarnLaunch + ex.Message, AppName,
                         MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
                 finally
                 {
                     if (tray != null) { tray.Visible = false; tray.Dispose(); }
+                    LifeLog("EXIT", "消息循环返回，已运行 " + UptimeText());
                 }
             }
         }
