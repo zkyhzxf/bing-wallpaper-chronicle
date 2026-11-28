@@ -1,4 +1,4 @@
-﻿﻿using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -489,6 +489,12 @@ namespace BingWallpaperLite
         public static string WallFetchingPreview { get { return T("正在取第 {0}/{1} 张…（预览档 1080p）", "Fetching {0}/{1}… (1080p preview)"); } }
         public static string WallUpgrading   { get { return T("正在取高清原图…（UHD，约 5 MB）", "Fetching the full-resolution original… (UHD, about 5 MB)"); } }
         public static string WallPreviewHint { get { return T("（预览为 1080p，收藏或设为壁纸时自动换原图）", "(preview is 1080p; favoriting or setting as wallpaper upgrades to the original)"); } }
+        /// <summary>缩略图现场生成时的进度。一页 120 张原来要 5 秒，不给数字用户只会以为卡死。</summary>
+        public static string WallThumbProgress(int done, int total)
+        {
+            string tpl = _en ? "Building previews {0}/{1}…" : "正在生成预览 {0}/{1}…";
+            return string.Format(tpl, done, total);
+        }
         public static string WallFetchDone(int ok, int total)
         {
             string tpl = _en ? "Fetched {0} of {1}" : "已取回 {0}/{1} 张";
@@ -725,6 +731,20 @@ namespace BingWallpaperLite
         {
             string tpl = _en ? "Taken over: {0}" : "已接管：{0}";
             return string.Format(tpl, root);
+        }
+        public static string TkThumbsTitle { get { return T("预览缓存建好了", "Preview cache ready"); } }
+        /// <summary>接管后一次性建齐缩略图的完成提示。失败数是「解不开的图」，不是「没建的图」。</summary>
+        public static string TkThumbsBody(int ok, int bad)
+        {
+            if (_en)
+            {
+                return bad > 0
+                    ? ok + " previews built, " + bad + " could not be decoded"
+                    : ok + " previews built — the photo wall opens instantly now";
+            }
+            return bad > 0
+                ? ("已建好 " + ok + " 张预览，另有 " + bad + " 张解不开")
+                : ("已建好 " + ok + " 张预览，照片墙现在秒开");
         }
         public static string TkExitConfirm
         {

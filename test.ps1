@@ -1663,6 +1663,35 @@ Check '缩略图配额放大' {
     return $true
 }
 
+Check '缩略图配额随图库放大' {
+    $t = Get-Content (Join-Path $Root 'src\Program.cs') -Raw
+    if ($t -notmatch 'CountLibraryDays\(\)') { return '配额没按图库规模放大' }
+    if ($t -notmatch 'Math\.Max\(baseCount, libDays \+ 500\)') { return 'maxCount 没和 libDays 挂钩' }
+    return $true
+}
+
+Check '缩略图批量检查不再逐张找源图' {
+    $t = Get-Content (Join-Path $Root 'src\Program.cs') -Raw
+    $m = [regex]::Match($t, '(?s)internal static void TrimThumbs\(\).*?\n        \}')
+    if (-not $m.Success) { return '找不到 TrimThumbs' }
+    if ($m.Value -notmatch 'SourceDateSet\(\)') { return 'TrimThumbs 还在逐张 SourceExists（6342 张要 780 ms）' }
+    if ($m.Value -match 'SourceExists\(d8\)') { return 'TrimThumbs 里还留着逐张 SourceExists' }
+    return $true
+}
+
+Check '照片墙缩略图走固定并发队列' {
+    $tm = Join-Path $Root 'src\ThumbMaker.cs'
+    if (-not (Test-Path $tm)) { return '找不到 ThumbMaker.cs' }
+    $s = Get-Content $tm -Raw
+    if ($s -notmatch 'Workers') { return '没有固定并发档' }
+    if ($s -notmatch 'MakeWic') { return '没有 WIC 缩放解码' }
+    if ($s -notmatch 'wicBroken') { return '没有 GDI+ 降级开关' }
+    $w = Get-Content (Join-Path $Root 'src\Forms\PhotoWallForm.cs') -Raw
+    if ($w -notmatch 'ThumbMaker\.Enqueue') { return 'AttachThumb 没接 ThumbMaker' }
+    if ($w -match 'ThreadPool\.QueueUserWorkItem\(delegate[\s\S]{0,400}MakeThumbFile') { return 'AttachThumb 还在用无节流 ThreadPool' }
+    return $true
+}
+
 Check '下载器同源重试' {
     $p = Join-Path $Root 'tools\Downloader\Downloader.cs'
     if (-not (Test-Path $p)) { return '找不到 Downloader.cs' }

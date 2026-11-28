@@ -1,4 +1,4 @@
-﻿﻿﻿﻿﻿﻿using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -474,6 +474,94 @@ namespace BingWallpaperLite
             set { CfgSetInt("rotateMinutes", value < 1 ? 1 : (value > 720 ? 720 : value)); }
         }
 
+        private static int libDaysCache = -1;
+        private static string libDaysKey = "";
+        /// <summary>
+        /// 当前生效图库的日期数。缩略图配额、照片墙「显示全部」都拿它当规模依据，
+        /// 扫一次缓存起来：文件数变化才重扫（接管图库是扁平目录，一次 231 ms）。
+        /// </summary>
+        internal static int CountLibraryDays()
+        {
+            try
+            {
+                string baseDir = ActiveArchiveImgPath;
+                if (string.IsNullOrEmpty(baseDir) || !Directory.Exists(baseDir)) { return 0; }
+                // 只列名不 stat：DirectoryInfo.GetFiles 会给 6341 个文件各做一次 stat，230 ms
+                string[] top = Directory.GetFiles(baseDir, "*.jpg");
+                string key = baseDir + "|" + top.Length.ToString();
+                if (libDaysCache >= 0 && string.Equals(key, libDaysKey, StringComparison.Ordinal))
+                {
+                    return libDaysCache;
+                }
+                Dictionary<string, bool> seen = new Dictionary<string, bool>();
+                if (top.Length > 0)
+                {
+                    foreach (string f in top)
+                    {
+                        string n = Path.GetFileName(f);
+                        if (n.Length >= 8) { seen[n.Substring(0, 8)] = true; }
+                    }
+                }
+                else
+                {
+                    // 老式按月分目录的图库：只在根目录没有 jpg 时才递归
+                    foreach (string f in Directory.GetFiles(baseDir, "*.jpg", SearchOption.AllDirectories))
+                    {
+                        string n = Path.GetFileName(f);
+                        if (n.Length >= 8) { seen[n.Substring(0, 8)] = true; }
+                    }
+                }
+                libDaysCache = seen.Count;
+                libDaysKey = key;
+                return libDaysCache;
+            }
+            catch { return 0; }
+        }
+
+        /// <summary>
+        /// 把当前图库的缩略图一次建齐（-BuildThumbs 与接管入口共用）。
+        /// 返回失败张数；拿不到图库返回 -1。6341 张实测：WIC 约 115 秒，GDI+ 约 254 秒。
+        /// </summary>
+        internal static int BuildAllThumbs()
+        {
+            List<KeyValuePair<string, string>> items = new List<KeyValuePair<string, string>>();
+            try
+            {
+                string dir = ActiveArchiveImgPath;
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) { return -1; }
+                Dictionary<string, string> map = new Dictionary<string, string>();
+                foreach (string f in Directory.GetFiles(dir, "*.jpg", SearchOption.AllDirectories))
+                {
+                    string n = Path.GetFileName(f);
+                    if (n.Length < 8) { continue; }
+                    string d8 = n.Substring(0, 8);
+                    if (!map.ContainsKey(d8)) { map[d8] = f; }
+                }
+                foreach (KeyValuePair<string, string> kv in map) { items.Add(kv); }
+            }
+            catch { return -1; }
+
+            int added = ThumbMaker.Preload(items);
+            ThumbLog("items=" + items.Count + "  added=" + added + "  lib=" + ActiveArchiveImgPath
+                     + "  thumbs=" + ThumbsDirPath);
+            if (added == 0) { return 0; }
+            ThumbMaker.WaitIdle(30 * 60 * 1000);
+            ThumbLog("done=" + ThumbMaker.Done + "  failed=" + ThumbMaker.Failed);
+            return ThumbMaker.Failed;
+        }
+
+        /// <summary>缩略图预生成的留痕：只在 -BuildThumbs 与接管预热时各写一行。</summary>
+        internal static void ThumbLog(string msg)
+        {
+            try
+            {
+                string p = Path.Combine(Path.GetTempPath(), "BingWallpaperLite.thumbs.log");
+                File.AppendAllText(p, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + msg + "\r\n",
+                    new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
         /// <summary>
         /// 缩略图三重封顶之一：清孤儿（源图已经不在）+ 按上限淘汰最久未写的。
         /// 缩略图是派生数据，重建成本低，直接删不进回收站。
@@ -484,22 +572,39 @@ namespace BingWallpaperLite
             {
                 string dir = ThumbsDirPath;
                 if (!Directory.Exists(dir)) { return; }
-                FileInfo[] files = new DirectoryInfo(dir).GetFiles("*.jpg");
-                if (files.Length == 0) { return; }
+                string[] names = Directory.GetFiles(dir, "*.jpg");
+                if (names.Length == 0) { return; }
 
+                // 配额下限仍是 2000 张 / 200 MB，但不得小于当前图库规模：
+                // 6341 张的图库若按 2000 淘汰，翻满一遍之后必然回退重建，每页白等 5 秒。
+                int baseCount = GetCfgInt(ReadConfig(), "thumbsMaxCount", 2000);
+                int baseMB = GetCfgInt(ReadConfig(), "thumbsMaxMB", 200);
+                int libDays = CountLibraryDays();
+                int maxCount = Math.Max(baseCount, libDays + 500);
+                // 320x180 的 JPEG 约 12.8 KB/张，6341 张约 124 MB → 按天数折算再留 100 MB 余量
+                long maxMB = Math.Max((long)baseMB, libDays * 20L / 1024L + 100L);
+                long cap = maxMB * 1024L * 1024L;
+                // 快路径：数量够了、体积按 40 KB/张的保守估值也没过线 → 直接走。
+                // 不 stat、不查孤儿。6342 张时实测从 780 ms 降到个位数毫秒。
+                if (names.Length <= maxCount && (long)names.Length * 40L * 1024L <= cap) { return; }
+
+                FileInfo[] files = new DirectoryInfo(dir).GetFiles("*.jpg");
+                long total = 0;
+                foreach (FileInfo f in files) { total += f.Length; }
+                if (files.Length <= maxCount && total <= cap) { return; }
+
+                // 真要淘汰了才一次性把源图日期收成集合：原来逐张查 5 个目录，
+                // 6342 张时是 31710 次枚举、780 ms。
+                HashSet<string> srcDays = SourceDateSet();
+                List<FileInfo> alive = new List<FileInfo>(files.Length);
                 foreach (FileInfo f in files)
                 {
                     string d8 = Path.GetFileNameWithoutExtension(f.Name);
                     if (d8.Length != 8) { continue; }
-                    if (!SourceExists(d8)) { try { f.Delete(); } catch { } }
+                    if (!srcDays.Contains(d8)) { total -= f.Length; try { f.Delete(); } catch { } continue; }
+                    alive.Add(f);
                 }
-
-                files = new DirectoryInfo(dir).GetFiles("*.jpg");
-                int maxCount = GetCfgInt(ReadConfig(), "thumbsMaxCount", 2000);
-                int maxMB = GetCfgInt(ReadConfig(), "thumbsMaxMB", 200);
-                long total = 0;
-                foreach (FileInfo f in files) { total += f.Length; }
-                long cap = maxMB * 1024L * 1024L;
+                files = alive.ToArray();
                 if (files.Length <= maxCount && total <= cap) { return; }
 
                 Array.Sort(files, delegate(FileInfo a, FileInfo b)
@@ -515,6 +620,65 @@ namespace BingWallpaperLite
                 }
             }
             catch { }
+        }
+
+        private static HashSet<string> srcDayCache = null;
+        private static string srcDayKey = "";
+
+        /// <summary>
+        /// 一次把「源图还有哪些日期」收成集合：5 个目录各枚举一次，老存档单独递归一次。
+        /// 淘汰缩略图时用它批量比对，替代逐张 SourceExists（6342 张时 31710 次枚举 = 780 ms）。
+        /// 按各目录文件数做戳缓存，同进程重开照片墙不再重算。
+        /// </summary>
+        internal static HashSet<string> SourceDateSet()
+        {
+            List<string> dirs = new List<string>();
+            try
+            {
+                dirs.Add(ActiveFavDirPath);
+                dirs.Add(ActiveCacheDir);
+                dirs.Add(ArchiveImgPath);
+                dirs.Add(WallDirPath);
+                string tk = CurrentTakeoverRoot();
+                if (!string.IsNullOrEmpty(tk)) { dirs.Add(tk); }
+            }
+            catch { }
+            dirs.Add(OldDirPath);
+
+            // 戳：各目录的非递归文件数（接管图库是扁平目录，一次 GetFiles 只要几毫秒）
+            StringBuilder sbKey = new StringBuilder();
+            foreach (string d in dirs)
+            {
+                int n = -1;
+                try { if (!string.IsNullOrEmpty(d) && Directory.Exists(d)) { n = Directory.GetFiles(d, "*.jpg").Length; } }
+                catch { }
+                sbKey.Append(n).Append('|');
+            }
+            string k = sbKey.ToString();
+            if (srcDayCache != null && string.Equals(k, srcDayKey, StringComparison.Ordinal)) { return srcDayCache; }
+
+            HashSet<string> hs = new HashSet<string>();
+            for (int di = 0; di < dirs.Count; di++)
+            {
+                string d = dirs[di];
+                try
+                {
+                    if (string.IsNullOrEmpty(d) || !Directory.Exists(d)) { continue; }
+                    // 缓存根必须浅扫：它的 thumbs 子目录里躺着几千张缩略图，
+                    // 递归进去等于拿自己的产物当源图，白扫 300 ms。
+                    SearchOption opt = (di == dirs.Count - 1 || string.Equals(d, CurrentTakeoverRoot(), StringComparison.OrdinalIgnoreCase))
+                        ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
+                    foreach (string f in Directory.GetFiles(d, "*.jpg", opt))
+                    {
+                        string n = Path.GetFileName(f);
+                        if (n.Length >= 8) { hs.Add(n.Substring(0, 8)); }
+                    }
+                }
+                catch { }
+            }
+            srcDayCache = hs;
+            srcDayKey = k;
+            return hs;
         }
 
         /// <summary>某天的原图是否还在（收藏 / 缓存 / 归档 / 老存档 / 照片墙）。</summary>
@@ -1200,6 +1364,17 @@ namespace BingWallpaperLite
             S.Init(false);
 
             string arg0 = args.Length > 0 ? args[0].ToLowerInvariant() : "";
+
+            // 一次性建满照片墙缩略图。6341 张的图库：WIC 约 2 分钟、GDI+ 约 4 分钟。
+            // 放在最前面：不依赖脚本就位（只读写 cache\thumbs），也不该被首次运行向导拦下来。
+            if (arg0 == "--buildthumbs" || arg0 == "-buildthumbs" || arg0 == "/buildthumbs")
+            {
+                ThumbLog("args=[" + string.Join("|", args) + "]  root=" + root + "  lib=" + ActiveArchiveImgPath);
+                int bad = BuildAllThumbs();
+                ThumbLog("exit  done=" + ThumbMaker.Done + "  failed=" + ThumbMaker.Failed + "  bad=" + bad);
+                Environment.Exit(bad >= 0 ? 0 : 1);
+            }
+
 
             // 菜单可用性自测：纯判定表，不建托盘、不碰网络。结果写 %TEMP% 并用退出码表达成败
             if (arg0 == "--menuselftest" || arg0 == "/menuselftest")

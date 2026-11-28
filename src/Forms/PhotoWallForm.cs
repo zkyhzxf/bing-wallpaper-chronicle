@@ -258,7 +258,12 @@ namespace BingWallpaperLite
 
             try { openWallpaper = Program.CurrentWallpaperPath(); } catch { }
             try { Program.TrimThumbs(); } catch { }
-            LoadData();
+            // 铺卡推迟到 Shown 之后：在构造函数里同步跑，窗口要等控件建完才出现，
+            // 一页 120 张时用户看到的是「点了菜单，半天没反应」。
+            Shown += delegate
+            {
+                try { BeginInvoke((MethodInvoker)delegate { LoadData(); }); } catch { }
+            };
         }
 
         // ---------------------------------------------------------------- 数据
@@ -389,6 +394,16 @@ namespace BingWallpaperLite
 
             LayoutCards();
             UpdateStatus();
+            ShowThumbProgress();
+        }
+
+        /// <summary>缩略图还在生成时把进度写到状态栏，别让用户对着干转的卡片猜。</summary>
+        private void ShowThumbProgress()
+        {
+            if (working) { return; }
+            int pending = ThumbMaker.Pending;
+            if (pending <= 0) { return; }
+            try { lblStatus.Text = S.WallThumbProgress(ThumbMaker.Done, ThumbMaker.Done + pending); } catch { }
         }
 
         private void AttachThumb(WallCard card, string d8, string src)
@@ -416,13 +431,15 @@ namespace BingWallpaperLite
             }
 
             card.Loading = true;
+            WallCard cc = card;
             string s = src;
-            ThreadPool.QueueUserWorkItem(delegate
+            // 走固定 8 线程的队列，不再每张各起一个 ThreadPool 任务：
+            // 一页 120 张原来要 4.4–6.4 秒（还会和下载、脚本抢同一个线程池）。
+            ThumbMaker.Enqueue(d8, s, delegate(string made)
             {
-                string made = MakeThumbFile(s, d8);
                 if (made == null)
                 {
-                    try { BeginInvoke((MethodInvoker)delegate { card.Loading = false; card.Invalidate(); }); } catch { }
+                    try { BeginInvoke((MethodInvoker)delegate { cc.Loading = false; cc.Invalidate(); }); } catch { }
                     return;
                 }
                 try
@@ -432,13 +449,14 @@ namespace BingWallpaperLite
                         try
                         {
                             Image prevT2 = thumbs.ContainsKey(d8) ? thumbs[d8] : null;
-                            card.Thumb = LoadNoLock(made);
-                            if (prevT2 != null && !ReferenceEquals(prevT2, card.Thumb)) { try { prevT2.Dispose(); } catch { } }
-                            thumbs[d8] = card.Thumb;
+                            cc.Thumb = LoadNoLock(made);
+                            if (prevT2 != null && !ReferenceEquals(prevT2, cc.Thumb)) { try { prevT2.Dispose(); } catch { } }
+                            thumbs[d8] = cc.Thumb;
                         }
                         catch { }
-                        card.Loading = false;
-                        card.Invalidate();
+                        cc.Loading = false;
+                        cc.Invalidate();
+                        ShowThumbProgress();
                     });
                 }
                 catch { }

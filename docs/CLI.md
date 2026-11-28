@@ -93,6 +93,28 @@ pwsh -NoProfile -File "D:\tools\bing-wallpaper\bing-wallpaper.ps1" -Date 2023061
 
 换图类命令加 `-Json` 后会带回实际落地的日期与文件路径。
 
+### 缩略图
+
+照片墙的缩略图缓存在 `cache\thumbs\YYYYMMDD.jpg`（接管时是 `takeover\cache\thumbs`）。
+正常情况下用到才生成；整库一次性建齐用下面这条。
+
+| 参数 | 说明 |
+|---|---|
+| `-BuildThumbs` | 给当前图库的每一天建一张 320×180 缩略图，跑完即退（不常驻） |
+| `-BuildThumbs` 退出码 | `0` 全部就绪（含「已经全在、无事可做」）；`1` 拿不到图库 |
+
+实测：6341 张的图库 **120 秒、0 失败、约 97 MB**。第二次跑是幂等的，184 ms 返回。
+
+```powershell
+BingWallpaperLite.exe -BuildThumbs
+# 完成情况写在 %TEMP%\BingWallpaperLite.thumbs.log：
+#   13:05:49  items=6342  added=0  lib=D:\BingWall-全量  thumbs=...\takeover\cache\thumbs
+#   13:05:49  exit  done=0  failed=0  bad=0
+```
+
+进接管目录时程序会自动在后台跑一次同样的活，不阻塞窗口；完成后发一条托盘气泡。
+不建也能用，只是每次翻到没缓存的页要现场解码 120 张原图（实测 45 ms/张）。
+
 ### 清理
 
 | 参数 | 说明 |

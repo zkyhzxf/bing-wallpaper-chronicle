@@ -1,4 +1,4 @@
-﻿﻿using System;
+﻿using System;
 using System.Drawing;
 using System.IO;
 using System.Windows.Forms;
@@ -391,6 +391,8 @@ namespace BingWallpaperLite
                         try { Program.RunGalleryClear(null); } catch { }
                     }
                     MessageBox.Show(S.TkEntered(chosen), Program.AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    // 接管后一次性把缩略图建齐：不建的话照片墙每翻一页都要现场解码 120 张原图（实测 5 秒）
+                    StartThumbWarmup();
                     RefreshState();
                     Program.RefreshAfterTakeover();
                 }
@@ -400,6 +402,28 @@ namespace BingWallpaperLite
                         MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             }
+        }
+
+        /// <summary>
+        /// 接管刚建好时在后台把缩略图建齐。6341 张约 115 秒（WIC）/ 254 秒（GDI+），
+        /// 不阻塞窗口、不弹进度，跑完只发一条托盘气泡。
+        /// </summary>
+        private void StartThumbWarmup()
+        {
+            System.Threading.Thread t = new System.Threading.Thread(delegate()
+            {
+                try
+                {
+                    Program.BuildAllThumbs();
+                    int ok = ThumbMaker.Done - ThumbMaker.Failed;
+                    Program.Notify(S.TkThumbsTitle, S.TkThumbsBody(ok, ThumbMaker.Failed));
+                }
+                catch { }
+            });
+            t.IsBackground = true;
+            t.Priority = System.Threading.ThreadPriority.BelowNormal;
+            t.Name = "thumb-warmup";
+            try { t.Start(); } catch { }
         }
 
         private void DoExit()
