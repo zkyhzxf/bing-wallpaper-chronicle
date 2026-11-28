@@ -1689,10 +1689,32 @@ Check '托盘退出有留痕' {
     return $true
 }
 
+Check '心跳释放进程句柄' {
+    $t = Get-Content (Join-Path $Root 'src\Program.cs') -Raw
+    $m = [regex]::Match($t, '(?s)private static void Heartbeat\(\).*?\n        \}')
+    if (-not $m.Success) { return '找不到 Heartbeat' }
+    if ($m.Value -notmatch 'using \(Process me') { return 'Process 没释放，句柄会在两次 GC 之间白堆' }
+    if ($m.Value -notmatch 'th\.Dispose\(\)') { return 'ProcessThread 没释放' }
+    return $true
+}
+
+Check '退出判定用标记文件' {
+    $t = Get-Content (Join-Path $Root 'src\Program.cs') -Raw
+    if ($t -notmatch 'BingWallpaperLite\.running') { return '没有存活标记文件，日志被裁剪就会静默漏报' }
+    if ($t -notmatch 'WriteRunningFlag\(\)') { return '启动时没写标记' }
+    if ($t -notmatch 'ClearRunningFlag\(\)') { return '退出时没清标记' }
+    $m = [regex]::Match($t, '(?s)private static LastExit LastExitKind\(out string lastBootLine\).*?\n        \}')
+    if (-not $m.Success) { return '找不到 LastExitKind' }
+    if ($m.Value -match 'ReadTail') { return '还在翻日志判定' }
+    if ($m.Value -notmatch 'RunningFlagPath') { return '判定没读标记文件' }
+    if ($t -notmatch 'internal static void ExitLog\(string reason\)') { return '没有 ExitLog 统一出口' }
+    return $true
+}
+
 Check '关机不误报为异常退出' {
     $t = Get-Content (Join-Path $Root 'src\Program.cs') -Raw
     if ($t -notmatch 'SystemEvents\.SessionEnding') { return '没挂 SessionEnding，正常关机会被当成异常' }
-    if ($t -notmatch 'CloseReason') { return '隐藏窗体的 FormClosing 没记关闭原因' }
+    if ($t -notmatch '0x0016') { return '没监听 WM_ENDSESSION，关机时留不下 EXIT' }
     if ($t -notmatch 'LastExit\.Restarted') { return '没有「整机重启」这一档判定' }
     if ($t -notmatch '\[RESTART\]|"RESTART"') { return '整机重启没有单独留痕' }
     return $true

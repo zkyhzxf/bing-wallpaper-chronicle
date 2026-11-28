@@ -127,7 +127,7 @@ namespace BingWallpaperLite
             try { Process.Start(dest); } catch { try { OpenReleasesPage(); } catch { } }
 
             // 安装程序要覆盖正在运行的 exe，托盘必须先退
-            LifeLog("EXIT", "自动更新：安装包已启动，托盘退出让位");
+            ExitLog("自动更新：安装包已启动，托盘退出让位");
             try { anchor.BeginInvoke((MethodInvoker)delegate { Application.Exit(); }); } catch { }
         }
 

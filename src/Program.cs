@@ -1400,9 +1400,11 @@ namespace BingWallpaperLite
         internal static void LifeLog(string tag, string msg)
         {
             string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  [" + tag + "]  " + msg + "\r\n";
+            string p = Path.Combine(Path.GetTempPath(), "BingWallpaperLite.log");
             try
             {
-                File.AppendAllText(Path.Combine(Path.GetTempPath(), "BingWallpaperLite.log"), line, new UTF8Encoding(false));
+                File.AppendAllText(p, line, new UTF8Encoding(false));
+                RotateIfBig(p);
             }
             catch
             {
@@ -1413,6 +1415,61 @@ namespace BingWallpaperLite
                 }
                 catch { }
             }
+        }
+
+        /// <summary>超过 1 MB 就轮转成 .log.1（只留一份），别让留痕无限涨。</summary>
+        private static void RotateIfBig(string path)
+        {
+            try
+            {
+                FileInfo fi = new FileInfo(path);
+                if (!fi.Exists || fi.Length <= 1024 * 1024) { return; }
+                string old = path + ".1";
+                try { if (File.Exists(old)) { File.Delete(old); } } catch { }
+                File.Move(path, old);
+            }
+            catch { }
+        }
+
+        // ---------------------------------------------------------------- 存活标记
+        //
+        // 判定「上次是不是正常退出」不再翻日志 —— 日志是脚本和程序共用的，
+        // 脚本一天写几千行还会自己裁剪，[BOOT] 很容易被挤出读取窗口，
+        // 那样会静默漏报（比误报更糟）。改成几字节的标记文件：
+        //   启动时先读它（在 = 上次没走退出路径），读完立刻写一份新的；
+        //   每条退出路径写完日志就删掉它。
+
+        private static string RunningFlagPath
+        {
+            get { return Path.Combine(Path.GetTempPath(), "BingWallpaperLite.running"); }
+        }
+
+        private static void WriteRunningFlag()
+        {
+            try
+            {
+                int pid;
+                using (Process me = Process.GetCurrentProcess()) { pid = me.Id; }
+                string body = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  v" + AppVersion
+                    + "  sysboot=" + SysBootStamp() + "  pid=" + pid;
+                File.WriteAllText(RunningFlagPath, body, new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        private static void ClearRunningFlag()
+        {
+            try { if (File.Exists(RunningFlagPath)) { File.Delete(RunningFlagPath); } } catch { }
+        }
+
+        /// <summary>
+        /// 所有退出路径的统一出口：写一行 [EXIT] 留痕，并清掉存活标记。
+        /// 只清标记不写日志、或只写日志不清标记，都会让下次启动误判。
+        /// </summary>
+        internal static void ExitLog(string reason)
+        {
+            LifeLog("EXIT", reason + "，已运行 " + UptimeText());
+            ClearRunningFlag();
         }
 
         /// <summary>读文件末尾若干字节（日志可能很大，不整份读进来）。</summary>
@@ -1485,26 +1542,16 @@ namespace BingWallpaperLite
             lastBootLine = "";
             try
             {
-                string txt = ReadTail(Path.Combine(Path.GetTempPath(), "BingWallpaperLite.log"), 128 * 1024);
-                if (txt.Length == 0) { return LastExit.Clean; }
-                string[] lines = txt.Split('\n');
-                for (int i = lines.Length - 1; i >= 0; i--)
-                {
-                    string ln = lines[i];
-                    // 必须按「时间戳 + 两位空格 + [TAG]」判断：RECOVER 行正文里就嵌着 [BOOT]，
-                    // 用 IndexOf 会一路套娃，越滚越长。
-                    if (HasLifeTag(ln, "BOOT"))
-                    {
-                        string brief = ln.Trim();
-                        lastBootLine = brief.Length > 90 ? brief.Substring(0, 90) + "…" : brief;
-                        string was = SysBootOf(ln);
-                        string now = SysBootStamp();
-                        if (was.Length == 0) { return LastExit.Vanished; }   // 老日志没有这个字段
-                        return string.Equals(was, now, StringComparison.Ordinal) ? LastExit.Vanished : LastExit.Restarted;
-                    }
-                    if (HasLifeTag(ln, "EXIT")) { return LastExit.Clean; }
-                }
-                return LastExit.Clean;
+                // 只看标记文件，不翻日志：日志会被脚本写满、被裁剪，[BOOT] 挤出去就静默漏报
+                string f = RunningFlagPath;
+                if (!File.Exists(f)) { return LastExit.Clean; }
+                string body = "";
+                try { body = File.ReadAllText(f, Encoding.UTF8).Trim(); } catch { }
+                lastBootLine = body.Length > 90 ? body.Substring(0, 90) + "…" : body;
+                string was = SysBootOf(body);
+                if (was.Length == 0) { return LastExit.Vanished; }
+                return string.Equals(was, SysBootStamp(), StringComparison.Ordinal)
+                    ? LastExit.Vanished : LastExit.Restarted;
             }
             catch { return LastExit.Clean; }
         }
@@ -1560,6 +1607,11 @@ namespace BingWallpaperLite
                         tray.Visible = false;
                         tray.Visible = true;
                     }
+                    else if (m.Msg == 0x0016 && m.WParam != IntPtr.Zero)
+                    {
+                        // WM_ENDSESSION(wParam=TRUE)：系统确实要关机/注销了，这是最底层也最可靠的时机
+                        ExitLog("系统关机或注销（WM_ENDSESSION）");
+                    }
                 }
                 catch { }
                 base.WndProc(ref m);
@@ -1568,16 +1620,32 @@ namespace BingWallpaperLite
 
         private static TaskbarWatcher taskbarWatcher;
 
-        /// <summary>心跳一行：出问题时能看出是不是内存/句柄/线程涨上去的。</summary>
+        /// <summary>
+        /// 心跳一行：出问题时能看出是不是内存/句柄/线程涨上去的。
+        /// Process 和每个 ProcessThread 都持有句柄，必须显式释放 ——
+        /// 等 GC 兜也行，但两次 GC 之间会白堆一批，反而干扰排障。
+        /// </summary>
         private static void Heartbeat()
         {
             try
             {
-                Process me = Process.GetCurrentProcess();
-                LifeLog("ALIVE", "已运行 " + UptimeText()
-                    + "  线程 " + me.Threads.Count
-                    + "  句柄 " + me.HandleCount
-                    + "  私有内存 " + (me.PrivateMemorySize64 / 1048576) + " MB");
+                using (Process me = Process.GetCurrentProcess())
+                {
+                    int threads = 0;
+                    try
+                    {
+                        foreach (ProcessThread th in me.Threads)
+                        {
+                            threads++;
+                            try { th.Dispose(); } catch { }
+                        }
+                    }
+                    catch { }
+                    LifeLog("ALIVE", "已运行 " + UptimeText()
+                        + "  线程 " + threads
+                        + "  句柄 " + me.HandleCount
+                        + "  私有内存 " + (me.PrivateMemorySize64 / 1048576) + " MB");
+                }
             }
             catch
             {
@@ -1731,6 +1799,7 @@ namespace BingWallpaperLite
                 LifeLog("BOOT", "v" + AppVersion + "  sysboot=" + SysBootStamp()
                     + "  pid=" + Process.GetCurrentProcess().Id
                     + "  exe=" + Application.ExecutablePath);
+                WriteRunningFlag();
                 bool recovered = false;
                 if (last == LastExit.Vanished && prevBoot.Length > 0)
                 {
@@ -1778,15 +1847,7 @@ namespace BingWallpaperLite
                     {
                         SystemEvents.SessionEnding += delegate(object s, SessionEndingEventArgs e)
                         {
-                            LifeLog("EXIT", "系统关机或注销（SessionEnding：" + e.Reason + "），已运行 " + UptimeText());
-                        };
-                    }
-                    catch { }
-                    try
-                    {
-                        anchor.FormClosing += delegate(object s, FormClosingEventArgs e)
-                        {
-                            LifeLog("EXIT", "隐藏窗体收到关闭请求（" + e.CloseReason + "），已运行 " + UptimeText());
+                            ExitLog("系统关机或注销（SessionEnding：" + e.Reason + "）");
                         };
                     }
                     catch { }
@@ -1906,13 +1967,13 @@ namespace BingWallpaperLite
                     // 两条退出钩子都挂上：ApplicationExit 抓正常 Exit()，ProcessExit 抓进程真要没了
                     Application.ApplicationExit += delegate
                     {
-                        LifeLog("EXIT", "ApplicationExit 触发，已运行 " + UptimeText());
+                        ExitLog("ApplicationExit 触发");
                     };
                     try
                     {
                         AppDomain.CurrentDomain.ProcessExit += delegate
                         {
-                            LifeLog("EXIT", "进程退出（ProcessExit），已运行 " + UptimeText());
+                            ExitLog("进程退出（ProcessExit）");
                         };
                     }
                     catch { }
@@ -1921,14 +1982,14 @@ namespace BingWallpaperLite
                 }
                 catch (Exception ex)
                 {
-                    LifeLog("EXIT", "启动即异常退出：" + ex.GetType().Name + "：" + ex.Message);
+                    ExitLog("启动即异常退出：" + ex.GetType().Name + "：" + ex.Message);
                     MessageBox.Show(S.WarnLaunch + ex.Message, AppName,
                         MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
                 finally
                 {
                     if (tray != null) { tray.Visible = false; tray.Dispose(); }
-                    LifeLog("EXIT", "消息循环返回，已运行 " + UptimeText());
+                    ExitLog("消息循环返回");
                 }
             }
         }
