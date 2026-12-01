@@ -138,6 +138,72 @@ WM_ENDSESSION         19:39:29  [EXIT]  系统关机或注销（WM_ENDSESSION）
 开销（一天量实测）：288 次心跳共 673 ms CPU、托管堆净增 0 KB、句柄净增 0；
 日志每行约 80 字节，一天约 23 KB。
 
+### 修复（接管模式下按日期查不到新图的标题）
+
+接管之后下载的图，在日历 / 按日期查里一律显示「索引里没有这一天的标题」。查下来是三个 bug 叠在一起：
+
+**① 月度归档索引从不因「当天换图」而更新**
+
+`archive\YYYY-MM.json`（日历和按日期查读的就是这张表）只由 `Get-ArchiveRecord` 在联网抓取时批量写。
+而当天换图的标题是直接从 Bing 接口拿到的 —— 只进了 `state.json` 和 cache 索引，月度 json 永远缺这一天。
+更糟的是「命中本地」分支有条捷径：
+
+```powershell
+if (-not $tTitle -and $config['archive']) { $recHit = Get-ArchiveRecord -Date $Date }
+```
+
+state 里有标题就不抓。于是新图越积越多，索引一直停在进接管那天（实测停在 20261125）。
+
+**② 接管模式下 cache 索引根本写不进去**
+
+`Update-CacheIndex` 开头有：
+
+```powershell
+if ($di.FullName -ne $ci.FullName) { return }     # 图片必须在 cache 目录里
+```
+
+接管模式下图片直接躺在图库根目录（`D:\BingWall-全量`），不在 `takeover\cache`，所以这条永远短路。
+`takeover\cache-index.json` 一直是 `{}`。
+
+**③ 索引同步把刚写进去的条目判成失效**
+
+同一段清理逻辑按 `Join-Path $CacheDir $file` 查文件是否存在。接管模式下文件在图库根目录，
+查不到 → 全判失效 → 删光。日志里能看到「已补写 cache 索引：20261201」紧接着「索引已同步，移除失效条目」。
+
+**④ 程序侧的缓存戳漏了按月索引**
+
+`ArchiveIdxStamp` 只盯 `all-index / old-index / cache\index / fav\index` 四个文件。
+脚本补写按月 json 后戳不变 → 程序继续用旧缓存，改完了也看不见。
+
+四处一起修：
+
+| 位置 | 改动 |
+|---|---|
+| 脚本 `Write-State` | 联动调用新增的 `Save-ArchiveMonthRecord`，把已知标题回写 `archive\YYYY-MM.json`（内容没变就不写，免得刷 mtime） |
+| 脚本 `Update-CacheIndex` | 目录判断放宽：cache 目录 **或** 接管图库根目录都算合法 |
+| 脚本缓存清理 | 同步清理时同样认接管图库根目录，不再把刚登记的条目删掉 |
+| 程序 `ArchiveIdxStamp` | 戳改为覆盖 `archive\*.json` 全部 + `takeover\cache-index.json` |
+| 程序 `LoadArchiveIndex` | 接管模式下额外读 `takeover\cache-index.json`（脚本存那儿） |
+
+**实测**
+
+```
+改前：archive\2026-12.json 不存在，takeover\cache-index.json = {}
+跑一次 -Date 20261201 →
+  [INFO] 已补写 cache 索引：20261201
+  [INFO] 已补写月度归档索引：20261201 → 2026-12.json
+  [INFO] 命中本地：20261201_OHR.EmperorAntarctica.jpg
+
+程序侧读索引（6348 条）：
+  20261123 -> 自然中的几何之美     20261127 -> 灰金交织的峡谷
+  20261124 -> 秋日的保护色         20261128 -> 跨越时光的桥梁
+  20261125 -> 美国西南部的一场雪   20261129 -> 掠过海面
+  20261126 -> 彩虹落下的地方       20261130 -> 滑移中的斯凯岛
+                                   20261201 -> 帝企鹅的家园
+```
+
+`test.ps1` 新增 3 项断言（换图补写月度索引 / 接管模式能登记 / 缓存戳覆盖按月索引），245 → 248。
+
 ### 调查发现（不归本程序管，但值得知道）
 
 本机 explorer.exe 近 7 天每天崩 2–18 次，今天崩了 8 次（12:35 / 12:36 / 14:07 / 14:17 /

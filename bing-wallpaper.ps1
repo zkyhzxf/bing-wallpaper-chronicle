@@ -327,7 +327,14 @@ function Update-CacheIndex {
         if (-not $dir) { return }
         $di = New-Object System.IO.DirectoryInfo($dir)
         $ci = New-Object System.IO.DirectoryInfo($CacheDir)
-        if ($di.FullName -ne $ci.FullName) { return }
+        $inCache = ($di.FullName -eq $ci.FullName)
+        # 接管模式下图直接躺在图库根目录，不是 cache。不认它的话索引永远是空的，
+        # 程序读不到新图的标题（日历/按日期查全显示「索引里没有这一天的标题」）。
+        $inLib = $false
+        if ($script:Takeover -and $script:TakeoverRoot) {
+            try { $inLib = ($di.FullName -eq (New-Object System.IO.DirectoryInfo($script:TakeoverRoot)).FullName) } catch { $inLib = $false }
+        }
+        if (-not ($inCache -or $inLib)) { return }
         $catalog = @{}
         if (Test-Path $IndexPath) {
             try {
@@ -1065,6 +1072,43 @@ function Get-OldIndexRecord {
         source     = 'old'
         searchUrl  = ''
     }
+}
+
+# 把已知的标题回写进月度归档索引 archive\YYYY-MM.json。
+#
+# 这张表原来只由 Get-ArchiveRecord 联网抓取时批量写，而当天换图的标题是直接从 Bing
+# 接口拿到的 —— 只进了 state 和 cache 索引，月度 json 永远缺这一天。
+# 结果就是日历和「按日期查」显示「索引里没有这一天的标题」，接管模式下尤其明显
+# （接管时 cache 索引另存一份，程序读不到）。
+function Save-ArchiveMonthRecord {
+    param([string]$Date, [string]$Title, [string]$Copyright, [string]$ImageId)
+    $Date = ([string]$Date) -replace '[^0-9]', ''
+    if ($Date.Length -ne 8) { return }
+    if (-not $Title -and -not $ImageId) { return }
+    if (-not (Test-Path $ArchiveDir)) {
+        try { New-Item -ItemType Directory -Path $ArchiveDir -Force | Out-Null } catch { return }
+    }
+    $ym = $Date.Substring(0,4) + '-' + $Date.Substring(4,2)
+    $f = Join-Path $ArchiveDir "$ym.json"
+    $m = @{}
+    if (Test-Path $f) {
+        try {
+            $o = Get-Content $f -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($pp in $o.PSObject.Properties) { $m[$pp.Name] = $pp.Value }
+        } catch { $m = @{} }
+    }
+    $old = $m[$Date]
+    $newId = if ($ImageId) { $ImageId } elseif ($old -and $old.id) { [string]$old.id } else { '' }
+    $newT  = if ($Title) { $Title } elseif ($old -and $old.t) { [string]$old.t } else { '' }
+    $newC  = if ($Copyright) { $Copyright } elseif ($old -and $old.c) { [string]$old.c } else { '' }
+    $newU  = if ($old -and $old.u) { [string]$old.u } else { '' }
+    # 和已有记录完全一样就不写，避免每次换图都刷新 mtime
+    if ($old -and [string]$old.t -eq $newT -and [string]$old.id -eq $newId -and [string]$old.u -eq $newU) { return }
+    $m[$Date] = [ordered]@{ id = $newId; t = $newT; c = $newC; u = $newU }
+    try {
+        [System.IO.File]::WriteAllText($f, ($m | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
+        Write-Log ("已补写月度归档索引：$Date → $ym.json")
+    } catch { Write-Log ('月度归档索引写入失败：' + $_.Exception.Message) 'WARN' }
 }
 
 function Get-ArchiveRecord {
@@ -2077,8 +2121,13 @@ function Clear-OldCache {
             $tmpA = [ordered]@{}
             $changed = $false
             foreach ($q in $ciA.PSObject.Properties) {
-                if (Test-Path (Join-Path $CacheDir ([string]$q.Value.file))) { $tmpA[$q.Name] = $q.Value }
-                else { $changed = $true }
+                $fnA = [string]$q.Value.file
+                $okA = $false
+                if ($fnA -and (Test-Path (Join-Path $CacheDir $fnA))) { $okA = $true }
+                # 接管模式下图在图库根目录，不在 cache 里；只看 cache 会把刚登记的条目全判成失效
+                if (-not $okA -and $script:Takeover -and $script:TakeoverRoot -and $fnA -and
+                    (Test-Path (Join-Path $script:TakeoverRoot $fnA))) { $okA = $true }
+                if ($okA) { $tmpA[$q.Name] = $q.Value } else { $changed = $true }
             }
             if ($changed) {
                 [System.IO.File]::WriteAllText($IndexPath, ($tmpA | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
@@ -2398,6 +2447,8 @@ function Read-State {
 function Write-State {
     param([string]$Date, [string]$File, [string]$Title, [string]$ImageId, [string]$AppliedDate,
           [string]$Copyright = '', [string]$SearchUrl = '')
+    # 月度归档索引跟着一起补：日历与按日期查读的就是这张表
+    Save-ArchiveMonthRecord -Date $Date -Title $Title -Copyright $Copyright -ImageId $ImageId
     if ($script:NoApply) { return }
     $o = [ordered]@{
         date        = $Date

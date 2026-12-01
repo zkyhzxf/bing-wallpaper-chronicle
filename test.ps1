@@ -1711,6 +1711,34 @@ Check '退出判定用标记文件' {
     return $true
 }
 
+Check '换图会补写月度归档索引' {
+    $t = Get-Content $Script -Raw
+    if ($t -notmatch 'function Save-ArchiveMonthRecord') { return '没有 Save-ArchiveMonthRecord' }
+    $m = [regex]::Match($t, '(?s)function Write-State \{.*?\n\}')
+    if (-not $m.Success) { return '找不到 Write-State' }
+    if ($m.Value -notmatch 'Save-ArchiveMonthRecord') { return 'Write-State 没联动月度索引，日历会一直缺新日期标题' }
+    return $true
+}
+
+Check '接管模式下 cache 索引能登记' {
+    $t = Get-Content $Script -Raw
+    $m = [regex]::Match($t, '(?s)function Update-CacheIndex \{.*?\n\}')
+    if (-not $m.Success) { return '找不到 Update-CacheIndex' }
+    if ($m.Value -notmatch '\$script:TakeoverRoot') { return '不认接管图库目录，索引永远是空的' }
+    $s = [regex]::Match($t, '(?s)同步清理索引里的失效条目.*?\n        \}')
+    if ($s.Success -and $s.Value -notmatch '\$script:TakeoverRoot') { return '同步清理会把刚登记的条目全判失效' }
+    return $true
+}
+
+Check '索引缓存戳覆盖按月索引' {
+    $t = Get-Content (Join-Path $Root 'src\Refresh.cs') -Raw
+    $m = [regex]::Match($t, '(?s)private static string ArchiveIdxStamp\(\).*?\n        \}')
+    if (-not $m.Success) { return '找不到 ArchiveIdxStamp' }
+    if ($m.Value -notmatch 'Directory\.GetFiles\(archiveDir') { return '戳里没有按月索引，补写后程序还在用旧缓存' }
+    if ($m.Value -notmatch 'cache-index\.json') { return '戳里没有接管沙盒索引' }
+    return $true
+}
+
 Check '关机不误报为异常退出' {
     $t = Get-Content (Join-Path $Root 'src\Program.cs') -Raw
     if ($t -notmatch 'SystemEvents\.SessionEnding') { return '没挂 SessionEnding，正常关机会被当成异常' }

@@ -933,11 +933,32 @@ namespace BingWallpaperLite
         private static string ArchiveIdxStamp()
         {
             StringBuilder sb = new StringBuilder();
+            // archive 下所有 json 都要进戳（不只是 all-index / old-index）。
+            // 脚本补写按月索引后如果它不在戳里，程序会一直用旧缓存 ——
+            // 表现就是日历和按日期查永远显示「索引里没有这一天的标题」。
+            try
+            {
+                if (Directory.Exists(archiveDir))
+                {
+                    foreach (string f in Directory.GetFiles(archiveDir, "*.json"))
+                    {
+                        try
+                        {
+                            FileInfo fi = new FileInfo(f);
+                            sb.Append(fi.Name).Append(':').Append(fi.Length).Append(':').Append(fi.LastWriteTimeUtc.Ticks);
+                        }
+                        catch { sb.Append('?'); }
+                        sb.Append('|');
+                    }
+                }
+            }
+            catch { }
+
+            // 缓存索引、收藏索引，以及接管沙盒里的那份
             string[] files = new string[] {
-                Path.Combine(archiveDir, "all-index.json"),
-                Path.Combine(archiveDir, "old-index.json"),
                 Path.Combine(cacheDir, "index.json"),
-                Path.Combine(favDir, "index.json") };
+                Path.Combine(favDir, "index.json"),
+                Path.Combine(root, "takeover", "cache-index.json") };
             foreach (string f in files)
             {
                 try
@@ -989,10 +1010,21 @@ namespace BingWallpaperLite
                     catch { }
                 }
 
-                // 缓存与收藏的索引里也带 copyright，补空缺
-                foreach (string extra in new string[] {
-                             Path.Combine(cacheDir, "index.json"),
-                             Path.Combine(favDir, "index.json") })
+                // 缓存与收藏的索引里也带 copyright，补空缺。
+                // 接管模式下脚本把 cache 索引写在 takeover\cache-index.json（不在 cache\ 下），
+                // 漏掉它，新图的标题在程序侧就彻底断了 —— 日历和按日期查会报「索引里没有这一天的标题」。
+                List<string> extras = new List<string>();
+                extras.Add(Path.Combine(cacheDir, "index.json"));
+                extras.Add(Path.Combine(favDir, "index.json"));
+                try
+                {
+                    if (Program.TakeoverActive())
+                    {
+                        extras.Add(Path.Combine(Program.TakeoverDirPath, "cache-index.json"));
+                    }
+                }
+                catch { }
+                foreach (string extra in extras)
                 {
                     try
                     {
