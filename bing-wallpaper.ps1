@@ -8,7 +8,7 @@
 
     图片地址按以下顺序回退:
         1. https://www.bing.com/th?id={ID}_UHD.jpg        3840x2160  约 3.4-3.6 MB
-        2. https://www.bing.com/th?id={ID}&w=3840&h=2160  3840x2160  约 0.8 MB
+        2. https://www.bing.com/th?id={ID}_UHD.jpg&w=3840&h=2160&qlt=100  3840x2160  约 3.6 MB
         3. 微软 CDN url2  .../Latest/3840x2400/{date}.jpg  3840x2400  约 0.8 MB
         4. https://www.bing.com/th?id={ID}_1920x1080.jpg  1920x1080  约 0.33 MB
         5. https://img.nanxiongnandi.com/{YYYYMM}/{slug}.jpg  2009-08 起  老图 1366x768
@@ -3593,7 +3593,7 @@ if ($ExportRange) {
                 if ($cdnLow) { continue }
             } elseif ($src -eq 'www4k') {
                 if (-not $newRec -or -not ([string]$newRec.i)) { $lastMsg = '没有 imageId'; continue }
-                $u = "https://www.bing.com/th?id=$($newRec.i)_UHD.jpg&w=3840&h=2160&rs=1&c=4"
+                $u = "https://www.bing.com/th?id=$($newRec.i)_UHD.jpg&w=3840&h=2160&rs=1&c=4&qlt=100"
                 try {
                     [void](Save-BingImage -Url $u -Dest $destFile -MinKB 60 -Retry 1)
                     $saved = $true
@@ -3601,7 +3601,7 @@ if ($ExportRange) {
                 } catch { $lastMsg = ($_.Exception.Message) -replace '"', "'" }
             } elseif ($src -eq 'cn4k') {
                 if (-not $newRec -or -not ([string]$newRec.i)) { $lastMsg = '没有 imageId'; continue }
-                $u = "https://cn.bing.com/th?id=$($newRec.i)_UHD.jpg&w=3840&h=2160&rs=1&c=4"
+                $u = "https://cn.bing.com/th?id=$($newRec.i)_UHD.jpg&w=3840&h=2160&rs=1&c=4&qlt=100"
                 try {
                     [void](Save-BingImage -Url $u -Dest $destFile -MinKB 60 -Retry 1)
                     $saved = $true
@@ -3966,8 +3966,8 @@ try {
 
         $ufOk = $false
         foreach ($uUF in @(
-                "https://www.bing.com/th?id=${ufId}_UHD.jpg&w=3840&h=2160&rs=1&c=4",
-                "https://cn.bing.com/th?id=${ufId}_UHD.jpg&w=3840&h=2160&rs=1&c=4")) {
+                "https://www.bing.com/th?id=${ufId}_UHD.jpg&w=3840&h=2160&rs=1&c=4&qlt=100",
+                "https://cn.bing.com/th?id=${ufId}_UHD.jpg&w=3840&h=2160&rs=1&c=4&qlt=100")) {
             try {
                 [void](Save-BingImageAtLeast -Url $uUF -Dest $ufPath -MinKB 60 -MinWidth 3000 -Retry 1)
                 $ufOk = $true
@@ -4251,8 +4251,8 @@ if ($FillLibrary) {
         $minWF = if ($MaxRes -ne 'hd') { 3000 } else { 0 }
         $candsF = @()
         if ($imgId) {
-            $candsF += ('https://cn.bing.com/th?id=' + $imgId + '_UHD.jpg&w=3840&h=2160&rs=1&c=4')
-            $candsF += ('https://www.bing.com/th?id=' + $imgId + '_UHD.jpg&w=3840&h=2160&rs=1&c=4')
+            $candsF += ('https://cn.bing.com/th?id=' + $imgId + '_UHD.jpg&w=3840&h=2160&rs=1&c=4&qlt=100')
+            $candsF += ('https://www.bing.com/th?id=' + $imgId + '_UHD.jpg&w=3840&h=2160&rs=1&c=4&qlt=100')
             $candsF += ('https://www.bing.com/th?id=' + $imgId + '_1920x1080.jpg')
         }
         # 镜像站：老图只有 1366x768
@@ -4775,8 +4775,8 @@ if ($FillLibrary) {
                         # cn 带 w/h 是唯一稳定给 3840 的形态（实测 2019-06 起可用），放首位。
                         # 裸 _UHD.jpg 由 Bing 按原始比例缩放，实测给 1920/2822/2937，
                         # 白下 1.8-2.5 MB 才被宽度校验拒掉 —— 降为备份位。
-                        $cand += @{ url = "https://www.bing.com/th?id=${archId}_UHD.jpg&w=3840&h=2160&rs=1&c=4"; tag = 'www4k 3840'; minKb = 200 }
-                        $cand += @{ url = "https://cn.bing.com/th?id=${archId}_UHD.jpg&w=3840&h=2160&rs=1&c=4"; tag = 'cn4k 3840'; minKb = 200 }
+                        $cand += @{ url = "https://www.bing.com/th?id=${archId}_UHD.jpg&w=3840&h=2160&rs=1&c=4&qlt=100"; tag = 'www4k 3840'; minKb = 200 }
+                        $cand += @{ url = "https://cn.bing.com/th?id=${archId}_UHD.jpg&w=3840&h=2160&rs=1&c=4&qlt=100"; tag = 'cn4k 3840'; minKb = 200 }
                         $cand += @{ url = "https://www.bing.com/th?id=${archId}_UHD.jpg"; tag = '归档原图 UHD'; minKb = 300 }
                         # 2016-2018 的图 Bing 只留了 1080p，UHD 会 404
                         $cand += @{ url = "https://www.bing.com/th?id=${archId}_1920x1080.jpg"; tag = '归档原图 1080p'; minKb = 60 }
@@ -5159,10 +5159,10 @@ if ($FillLibrary) {
     # 候选地址
     $bingUhd  = "https://www.bing.com/th?id=${fullId}_UHD.jpg"
     # 这条原来少了 _UHD.jpg 后缀，实测每次都 404 —— 从上线起就是死候选。
-    # 带上后缀和 w/h 参数后，Bing 会按需给出 3840x2160（实测 2020-2024 的日期全部可用）。
-    $bingWh   = "https://www.bing.com/th?id=${fullId}_UHD.jpg&w=3840&h=2160&rs=1&c=4"
+    # w/h 强制 3840x2160；qlt=100 必须带 —— 不带时 Bing 用默认质量重编码，3.5 MB 的原图会被压成 0.4 MB。
+    $bingWh   = "https://www.bing.com/th?id=${fullId}_UHD.jpg&w=3840&h=2160&rs=1&c=4&qlt=100"
     # 与上面内容一致、域名不同，做互备（实测两个域名返回同样字节）
-    $bingCn4k = "https://cn.bing.com/th?id=${fullId}_UHD.jpg&w=3840&h=2160&rs=1&c=4"
+    $bingCn4k = "https://cn.bing.com/th?id=${fullId}_UHD.jpg&w=3840&h=2160&rs=1&c=4&qlt=100"
     $bing1080 = "https://www.bing.com/th?id=${fullId}_1920x1080.jpg"
     $msUrl2   = [string]$img.url2
     $msUrl    = [string]$img.url

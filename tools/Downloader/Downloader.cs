@@ -235,7 +235,7 @@ namespace BingWallDownloader
             {
                 // 2019 起 Bing 把部分日期的 _UHD 退回 1080p，但 cn.bing.com 带 w/h 参数
                 // 仍能拿到 3840x2160（实测 2020-01-28 / 2021-03-25 / 2023-03-02 / 2024-02-09 全通过）
-                list.Add("https://cn.bing.com/th?id=" + e.ImageId + "_UHD.jpg&w=3840&h=2160&rs=1&c=4");
+                list.Add("https://cn.bing.com/th?id=" + e.ImageId + "_UHD.jpg&w=3840&h=2160&rs=1&c=4&qlt=100");
             }
             if (quality != Quality.Hd && !string.IsNullOrEmpty(e.ImageId))
             {

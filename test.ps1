@@ -1711,6 +1711,24 @@ Check '退出判定用标记文件' {
     return $true
 }
 
+Check '4K 下载必须带 qlt=100' {
+    $t = Get-Content $Script -Raw
+    # 不带 qlt 时 Bing 用默认质量重编码：实测同一张图 3.5 MB 会被压成 0.4 MB
+    $bad = [regex]::Matches($t, '_UHD\.jpg&w=3840&h=2160&rs=1&c=4(?!&qlt)')
+    if ($bad.Count -gt 0) { return ('有 ' + $bad.Count + ' 处 URL 缺 qlt=100，会下到压缩版') }
+    if ($t -notmatch '_UHD\.jpg&w=3840&h=2160&rs=1&c=4&qlt=100') { return '找不到带 qlt=100 的 4K URL' }
+    return $true
+}
+
+Check 'Downloader 的 4K URL 也带 qlt' {
+    $p = Join-Path $Root 'tools\Downloader\Downloader.cs'
+    if (-not (Test-Path $p)) { return '找不到 Downloader.cs' }
+    $t = Get-Content $p -Raw
+    if ($t -match '_UHD\.jpg&w=3840&h=2160&rs=1&c=4(?!&qlt)') { return 'Downloader 里的 4K URL 缺 qlt=100' }
+    if ($t -notmatch 'qlt=100') { return 'Downloader 没有 qlt=100' }
+    return $true
+}
+
 Check '换图会补写月度归档索引' {
     $t = Get-Content $Script -Raw
     if ($t -notmatch 'function Save-ArchiveMonthRecord') { return '没有 Save-ArchiveMonthRecord' }
