@@ -484,6 +484,9 @@ $defaults = [ordered]@{
     wallpaperStyle = 'Fill'
     proxy          = ''
     archiveMaxMB   = 500
+    # 4K 图低于这个字节数就当作被压过（1.5 MB）。
+    # 正常 4K 实测 3.3-6.6 MB；不带 qlt 的 rs=1 URL 会出 0.4 MB 的压缩版。
+    minBytes4k     = 1572864
 }
 
 $config = @{}
@@ -2064,6 +2067,27 @@ function Test-NoUhd {
     if (-not $Date8) { return $false }
     $set = Get-NoUhdSet
     return $set.ContainsKey($Date8)
+}
+
+# 4K 目标下这张图够不够格。两个维度，缺一个都会漏：
+#   宽度不到 3000 —— 当年只拿到 1080p 预览档（老判据，一直有）
+#   宽度够但体积偏小 —— 被 Bing 的 rs=1 缩放服务压过：3840x2160 却只有 0.4 MB
+# 只看宽度的话，压缩版永远是满分，这正是图库里攒下几百张小图的原因。
+function Test-ImageTooPoor {
+    param([string]$Path, [string]$Date8)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $false }
+    # 2019 年之前 Bing 本来就没有 UHD，小是正常的
+    if (-not $Date8 -or $Date8 -lt '20190101') { return $false }
+    $w = Get-ImagePixelWidth -Path $Path
+    if ($w -le 0) { return $false }
+    if ($w -lt 3000) { return $true }
+    $minB = 0
+    try { $minB = [int]$config['minBytes4k'] } catch { $minB = 0 }
+    if ($minB -le 0) { return $false }
+    try {
+        if ((Get-Item -LiteralPath $Path).Length -lt $minB) { return $true }
+    } catch { return $false }
+    return $false
 }
 
 function Note-NoUhd {
@@ -4627,8 +4651,18 @@ if ($FillLibrary) {
         # 不是「当时那个画质」。
         if ($hit -and $Date -ge '20190101' -and -not (Test-NoUhd -Date8 $Date)) {
             $wUp = Get-ImagePixelWidth -Path $hit.FullName
+            $bUp = 0
+            try { $bUp = (Get-Item -LiteralPath $hit.FullName).Length } catch { $bUp = 0 }
+            $minBUp = 0
+            try { $minBUp = [int]$config['minBytes4k'] } catch { $minBUp = 0 }
+            $whyUp = ''
             if ($wUp -gt 0 -and $wUp -lt 3000) {
-                Write-Log ("命中本地但只有 " + $wUp + " 像素宽（不是 UHD），重取原图并覆盖")
+                $whyUp = ("只有 " + $wUp + " 像素宽")
+            } elseif ($wUp -ge 3000 -and $minBUp -gt 0 -and $bUp -gt 0 -and $bUp -lt $minBUp) {
+                $whyUp = ("宽度够但只有 " + [math]::Round($bUp / 1KB) + " KB，像是被压过")
+            }
+            if ($whyUp.Length -gt 0) {
+                Write-Log ("命中本地但画质不足（" + $whyUp + "），重取原图并覆盖")
                 $script:UpgradeDest = $hit.FullName
                 $hit = $null
             }
@@ -4853,10 +4887,9 @@ if ($FillLibrary) {
                             } catch { Write-Log ("启动后台补图失败：" + $_.Exception.Message) 'WARN' }
                         }
                         if ($script:UpgradeDest) {
-                            $wNew = Get-ImagePixelWidth -Path $dest
-                            if ($wNew -gt 0 -and $wNew -lt 3000) {
+                            if (Test-ImageTooPoor -Path $dest -Date8 $Date) {
                                 Note-NoUhd -Date8 $Date
-                                Write-Log ("这天拿不到 UHD（下载后仍只有 " + $wNew + " 像素宽），记入名单，下次不再白试")
+                                Write-Log '这天拿不到更好的画质（重下后仍然偏小或不够宽），记入名单，下次不再白试'
                             }
                         }
                         Write-Log '--- 完成 ---'
@@ -4927,10 +4960,9 @@ if ($FillLibrary) {
             }
             Write-State -Date $Date -File $dest -Title $cdTtl -Copyright $cdCpr -ImageId $cdId -AppliedDate $Date
             if ($script:UpgradeDest) {
-                $wNew2 = Get-ImagePixelWidth -Path $dest
-                if ($wNew2 -gt 0 -and $wNew2 -lt 3000) {
+                if (Test-ImageTooPoor -Path $dest -Date8 $Date) {
                     Note-NoUhd -Date8 $Date
-                    Write-Log ("这天拿不到 UHD（下载后仍只有 " + $wNew2 + " 像素宽），记入名单，下次不再白试")
+                    Write-Log '这天拿不到更好的画质（重下后仍然偏小或不够宽），记入名单，下次不再白试'
                 }
             }
             if ($archTried) {

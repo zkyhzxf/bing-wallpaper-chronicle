@@ -1711,6 +1711,17 @@ Check '退出判定用标记文件' {
     return $true
 }
 
+Check '画质升级判据含体积' {
+    $t = Get-Content $Script -Raw
+    if ($t -notmatch 'function Test-ImageTooPoor') { return '没有统一判据 Test-ImageTooPoor' }
+    if ($t -notmatch 'minBytes4k') { return '没有体积阈值 minBytes4k，压缩版永远判合格' }
+    $m = [regex]::Match($t, '(?s)命中本地但画质不足.*?\$hit = \$null')
+    if (-not $m.Success) { return '命中本地的升级分支没改' }
+    if ($m.Value -notmatch '\$bUp') { return '升级判定里没有体积维度' }
+    if ($t -notmatch 'Test-ImageTooPoor -Path \$dest -Date8 \$Date') { return '下载后没用统一判据记账' }
+    return $true
+}
+
 Check '4K 下载必须带 qlt=100' {
     $t = Get-Content $Script -Raw
     # 不带 qlt 时 Bing 用默认质量重编码：实测同一张图 3.5 MB 会被压成 0.4 MB
