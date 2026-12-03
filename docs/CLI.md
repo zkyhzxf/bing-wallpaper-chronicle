@@ -84,7 +84,7 @@ pwsh -NoProfile -File "D:\tools\bing-wallpaper\bing-wallpaper.ps1" -Date 2023061
 
 ```json
 {
-  "version": "3.6.102",
+  "version": "3.6.103",
   "current": { "date": "20261127", "title": "灰金交织的峡谷", "file": "D:\\BingWall-全量\\20261127_OHR.FaceCanyon.jpg" },
   "fav": 0, "cache": 2, "archive": 6341,
   "index": { "count": 6341, "ageDays": 0 }
